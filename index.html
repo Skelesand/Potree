@@ -395,6 +395,8 @@
     </div>
 
     <script>
+        const bucketUrl = "http://localhost:9000/PIPCO-CAT_EE_Compressor";
+
         window.viewer = new Potree.Viewer(document.getElementById("potree_render_area"));
         viewer.useHQ = true;
         viewer.setPointBudget(5 * 1000 * 1000);
@@ -656,8 +658,7 @@
             selectPointCloudInScene();
         });
 
-        // Load your converted point cloud metadata (replace 'my_cloud' with your actual folder name)
-        Potree.loadPointCloud("./pointclouds/Class_Test/metadata.json", "MyScan", e => {
+        Potree.loadPointCloud(`${bucketUrl}/metadata.json`, "PIPCO Compressor Room", e => {
             pointcloud = e.pointcloud;
             let material = pointcloud.material;
             
