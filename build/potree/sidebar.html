@@ -1,11 +1,15 @@
 
-<div id="sidebar_root" class="">
+<div id="sidebar_root" class="simple-controls">
+	<div id="host_switch" role="group" aria-label="Point cloud host">
+		<button type="button" class="control-mode-button is-active" data-host="_host1" aria-pressed="true">Host 1</button>
+		<button type="button" class="control-mode-button" data-host="_host2" aria-pressed="false">Host 2</button>
+		<button type="button" class="control-mode-button" data-host="_host3" aria-pressed="false">Host 3</button>
+	</div>
 	<div id="control_mode_switch" role="group" aria-label="Control mode">
-		<button type="button" class="control-mode-button" data-control-mode="simple" aria-pressed="false">Simple</button>
-		<button type="button" class="control-mode-button is-active" data-control-mode="advanced" aria-pressed="true">Advanced</button>
+		<button type="button" class="control-mode-button is-active" data-control-mode="simple" aria-pressed="true">Simple</button>
+		<button type="button" class="control-mode-button" data-control-mode="advanced" aria-pressed="false">Advanced</button>
 	</div>
 	<div id="sidebar_header">
-		<div class="wassi_group_header">The Wassi Group</div>
 		<span id="potree_branding" class="potree_sidebar_brand">
 			<a href="http://potree.org" target="_blank">potree.org</a> 
 			<span style="margin: 0px 3px; color: #9AA1A4"> - </span> 
