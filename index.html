@@ -96,6 +96,26 @@
             z-index: 2;
         }
 
+        #pointcloud_status {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            z-index: 100;
+            display: none;
+            transform: translate(-50%, -50%);
+            max-width: calc(100% - 40px);
+            box-sizing: border-box;
+            padding: 18px 24px;
+            border: 1px solid var(--site-brand-gold);
+            border-radius: 4px;
+            background: rgba(0, 0, 0, 0.88);
+            color: #f5f3ed;
+            font-size: 18px;
+            font-weight: 600;
+            text-align: center;
+        }
+
+        #host_switch,
         #control_mode_switch {
             display: flex;
             gap: 8px;
@@ -392,9 +412,15 @@
     <div class="potree_container">
         <div id="potree_render_area"></div>
         <div id="potree_sidebar_container"></div>
+        <div id="pointcloud_status" role="status" aria-live="polite">
+            Point cloud unavailable
+        </div>
     </div>
 
     <script>
+        const hostedUrl = "http://localhost:9000/";
+        const hosts = ["_host1", "_host2", "_host3"];
+
         window.viewer = new Potree.Viewer(document.getElementById("potree_render_area"));
         viewer.useHQ = true;
         viewer.setPointBudget(5 * 1000 * 1000);
@@ -402,6 +428,26 @@
 
         viewer.setEDLEnabled(true);
         let pointcloud;
+        let displayedPointClouds = [];
+        let hostLoadGeneration = 0;
+        const hostLoadTimeoutMs = 10000;
+
+        const fetchWithTimeout = async (url, options = {}) => {
+            const controller = new AbortController();
+            const timeout = window.setTimeout(() => controller.abort(), hostLoadTimeoutMs);
+            try {
+                return await fetch(url, { ...options, signal: controller.signal });
+            } finally {
+                window.clearTimeout(timeout);
+            }
+        };
+
+        const setPointCloudStatus = (message) => {
+            const status = document.getElementById("pointcloud_status");
+            status.textContent = message;
+            status.style.display = message ? "block" : "none";
+        };
+
         const selectPointCloudInScene = () => {
             if (!pointcloud) {
                 return;
@@ -646,6 +692,19 @@
             viewer.navigationCube.visible = true;
         });
 
+        document.addEventListener("click", event => {
+            const button = event.target instanceof Element
+                ? event.target.closest("#host_switch [data-host]")
+                : null;
+            if (!button || !hosts.includes(button.dataset.host)) {
+                return;
+            }
+
+            switchHost(button.dataset.host).catch(error => {
+                console.error(`Unable to load point clouds from ${button.dataset.host}.`, error);
+            });
+        });
+
         viewer.loadGUI(() => {
             viewer.setLanguage("en");
             $("#menu_appearance").next().show();
@@ -653,23 +712,183 @@
 
             initializeSimpleTools();
 
-            selectPointCloudInScene();
+            loadInitialHosts();
         });
 
-        // Load your converted point cloud metadata (replace 'my_cloud' with your actual folder name)
-        Potree.loadPointCloud("./pointclouds/Class_Test/metadata.json", "MyScan", e => {
-            pointcloud = e.pointcloud;
-            let material = pointcloud.material;
-            
-            material.size = 1.5;
-            material.pointSizeType = Potree.PointSizeType.FIXED;
-            material.activeAttributeName = "rgba";
+        const removeDisplayedPointClouds = () => {
+            const sceneTree = $("#jstree_scene").jstree(true);
+            for (const cloud of displayedPointClouds) {
+                const index = viewer.scene.pointclouds.indexOf(cloud);
+                if (index !== -1) {
+                    viewer.scene.pointclouds.splice(index, 1);
+                }
+                viewer.scene.scenePointCloud.remove(cloud);
+
+                if (sceneTree) {
+                    const pointCloudsNode = sceneTree.get_node("pointclouds");
+                    const nodeID = pointCloudsNode?.children.find(id => {
+                        const node = sceneTree.get_node(id);
+                        return node && node.data === cloud;
+                    });
+                    if (nodeID) {
+                        sceneTree.delete_node(nodeID);
+                    }
+                }
+            }
+
+            displayedPointClouds = [];
+            pointcloud = undefined;
             syncSimpleAttributeOptions();
-            
-            viewer.scene.addPointCloud(pointcloud);
-            viewer.fitToScreen();
-            selectPointCloudInScene();
-        });
+        };
+
+        async function switchHost(host) {
+            const generation = ++hostLoadGeneration;
+            setPointCloudStatus("");
+            document.querySelectorAll("#host_switch [data-host]").forEach(button => {
+                const isActive = button.dataset.host === host;
+                button.classList.toggle("is-active", isActive);
+                button.setAttribute("aria-pressed", String(isActive));
+            });
+            removeDisplayedPointClouds();
+            try {
+                const loaded = await discoverOctrees(host, generation);
+                if (!loaded) {
+                    setPointCloudStatus("Point cloud unavailable");
+                }
+                return loaded;
+            } catch (error) {
+                console.error(`Unable to load point clouds from ${host}.`, error);
+                setPointCloudStatus("Point cloud unavailable");
+                return false;
+            }
+        }
+
+        async function loadInitialHosts() {
+            for (const host of hosts) {
+                const generation = ++hostLoadGeneration;
+                setPointCloudStatus("");
+                document.querySelectorAll("#host_switch [data-host]").forEach(button => {
+                    const isActive = button.dataset.host === host;
+                    button.classList.toggle("is-active", isActive);
+                    button.setAttribute("aria-pressed", String(isActive));
+                });
+                removeDisplayedPointClouds();
+
+                try {
+                    const loaded = await discoverOctrees(host, generation);
+                    if (loaded) {
+                        return;
+                    }
+                } catch (error) {
+                    console.warn(`Unable to load point clouds from ${host}.`, error);
+                }
+            }
+
+            setPointCloudStatus("Point cloud unavailable");
+        }
+
+        async function discoverOctrees(host, generation) {
+            const hostUrl = new URL(`${host}/`, hostedUrl);
+            const requestedFolder = new URLSearchParams(window.location.search).get("pointcloud");
+            const candidateUrls = requestedFolder
+                ? [new URL(`${encodeURIComponent(requestedFolder).replace(/%2F/g, "/").replace(/\/$/, "")}/`, hostUrl)]
+                : [];
+
+            if (!requestedFolder) {
+                const response = await fetchWithTimeout(hostUrl, { cache: "no-store" });
+                if (!response.ok) {
+                    throw new Error(`Unable to list hosted octrees (${response.status})`);
+                }
+
+                const html = await response.text();
+                const documentFragment = new DOMParser().parseFromString(html, "text/html");
+
+                for (const link of documentFragment.querySelectorAll("a[href]")) {
+                    const href = link.getAttribute("href");
+                    if (!href || href.startsWith("?") || href.startsWith("/")) {
+                        continue;
+                    }
+
+                    const folderUrl = new URL(href, hostUrl);
+                    if (folderUrl.origin === hostUrl.origin
+                        && folderUrl.pathname.startsWith(hostUrl.pathname)
+                        && href.endsWith("/")) {
+                        candidateUrls.push(folderUrl);
+                    }
+                }
+            }
+
+            const loadedNames = [];
+
+            for (const folderUrl of candidateUrls) {
+                if (generation !== hostLoadGeneration) {
+                    return;
+                }
+
+                const metadataUrl = new URL("metadata.json", folderUrl);
+
+                try {
+                    const metadataResponse = await fetchWithTimeout(metadataUrl, { cache: "no-store" });
+                    if (!metadataResponse.ok) {
+                        continue;
+                    }
+
+                    await metadataResponse.json();
+                    if (generation !== hostLoadGeneration) {
+                        return;
+                    }
+
+                    const folderName = decodeURIComponent(folderUrl.pathname.split("/").filter(Boolean).pop());
+                    await new Promise((resolve, reject) => {
+                        const timeout = window.setTimeout(() => {
+                            reject(new Error(`Timed out loading point cloud: ${metadataUrl.href}`));
+                        }, hostLoadTimeoutMs);
+                        Potree.loadPointCloud(metadataUrl.href, folderName, e => {
+                            window.clearTimeout(timeout);
+                            try {
+                                if (generation !== hostLoadGeneration) {
+                                    resolve();
+                                    return;
+                                }
+
+                                pointcloud = e.pointcloud;
+                                const material = pointcloud.material;
+
+                                material.size = 1.5;
+                                material.pointSizeType = Potree.PointSizeType.FIXED;
+                                material.activeAttributeName = "rgba";
+                                syncSimpleAttributeOptions();
+
+                                viewer.scene.addPointCloud(pointcloud);
+                                displayedPointClouds.push(pointcloud);
+                                selectPointCloudInScene();
+                                loadedNames.push(folderName);
+                                resolve();
+                            } catch (error) {
+                                reject(error);
+                            }
+                        });
+                    });
+                } catch (error) {
+                    console.warn(`Skipping octree: ${folderUrl.href}`, error);
+                }
+            }
+
+            if (generation !== hostLoadGeneration) {
+                return;
+            }
+
+            if (loadedNames.length > 0) {
+                viewer.fitToScreen();
+                selectPointCloudInScene();
+            }
+
+            if (loadedNames.length === 0) {
+                console.error(`No hosted octrees with metadata.json were found under ${host}.`);
+            }
+
+            return loadedNames.length > 0;
+        }
     </script>
 </body>
 </html>
