@@ -96,6 +96,25 @@
             z-index: 2;
         }
 
+        #pointcloud_status {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            z-index: 100;
+            display: none;
+            transform: translate(-50%, -50%);
+            max-width: calc(100% - 40px);
+            box-sizing: border-box;
+            padding: 18px 24px;
+            border: 1px solid var(--site-brand-gold);
+            border-radius: 4px;
+            background: rgba(0, 0, 0, 0.88);
+            color: #f5f3ed;
+            font-size: 18px;
+            font-weight: 600;
+            text-align: center;
+        }
+
         #host_switch,
         #control_mode_switch {
             display: flex;
@@ -393,6 +412,9 @@
     <div class="potree_container">
         <div id="potree_render_area"></div>
         <div id="potree_sidebar_container"></div>
+        <div id="pointcloud_status" role="status" aria-live="polite">
+            Point cloud unavailable
+        </div>
     </div>
 
     <script>
@@ -408,6 +430,24 @@
         let pointcloud;
         let displayedPointClouds = [];
         let hostLoadGeneration = 0;
+        const hostLoadTimeoutMs = 10000;
+
+        const fetchWithTimeout = async (url, options = {}) => {
+            const controller = new AbortController();
+            const timeout = window.setTimeout(() => controller.abort(), hostLoadTimeoutMs);
+            try {
+                return await fetch(url, { ...options, signal: controller.signal });
+            } finally {
+                window.clearTimeout(timeout);
+            }
+        };
+
+        const setPointCloudStatus = (message) => {
+            const status = document.getElementById("pointcloud_status");
+            status.textContent = message;
+            status.style.display = message ? "block" : "none";
+        };
+
         const selectPointCloudInScene = () => {
             if (!pointcloud) {
                 return;
@@ -672,9 +712,7 @@
 
             initializeSimpleTools();
 
-            switchHost(hosts[0]).catch(error => {
-                console.error(`Unable to load point clouds from ${hosts[0]}.`, error);
-            });
+            loadInitialHosts();
         });
 
         const removeDisplayedPointClouds = () => {
@@ -705,13 +743,48 @@
 
         async function switchHost(host) {
             const generation = ++hostLoadGeneration;
+            setPointCloudStatus("");
             document.querySelectorAll("#host_switch [data-host]").forEach(button => {
                 const isActive = button.dataset.host === host;
                 button.classList.toggle("is-active", isActive);
                 button.setAttribute("aria-pressed", String(isActive));
             });
             removeDisplayedPointClouds();
-            await discoverOctrees(host, generation);
+            try {
+                const loaded = await discoverOctrees(host, generation);
+                if (!loaded) {
+                    setPointCloudStatus("Point cloud unavailable");
+                }
+                return loaded;
+            } catch (error) {
+                console.error(`Unable to load point clouds from ${host}.`, error);
+                setPointCloudStatus("Point cloud unavailable");
+                return false;
+            }
+        }
+
+        async function loadInitialHosts() {
+            for (const host of hosts) {
+                const generation = ++hostLoadGeneration;
+                setPointCloudStatus("");
+                document.querySelectorAll("#host_switch [data-host]").forEach(button => {
+                    const isActive = button.dataset.host === host;
+                    button.classList.toggle("is-active", isActive);
+                    button.setAttribute("aria-pressed", String(isActive));
+                });
+                removeDisplayedPointClouds();
+
+                try {
+                    const loaded = await discoverOctrees(host, generation);
+                    if (loaded) {
+                        return;
+                    }
+                } catch (error) {
+                    console.warn(`Unable to load point clouds from ${host}.`, error);
+                }
+            }
+
+            setPointCloudStatus("Point cloud unavailable");
         }
 
         async function discoverOctrees(host, generation) {
@@ -722,7 +795,7 @@
                 : [];
 
             if (!requestedFolder) {
-                const response = await fetch(hostUrl, { cache: "no-store" });
+                const response = await fetchWithTimeout(hostUrl, { cache: "no-store" });
                 if (!response.ok) {
                     throw new Error(`Unable to list hosted octrees (${response.status})`);
                 }
@@ -755,7 +828,7 @@
                 const metadataUrl = new URL("metadata.json", folderUrl);
 
                 try {
-                    const metadataResponse = await fetch(metadataUrl, { cache: "no-store" });
+                    const metadataResponse = await fetchWithTimeout(metadataUrl, { cache: "no-store" });
                     if (!metadataResponse.ok) {
                         continue;
                     }
@@ -767,7 +840,11 @@
 
                     const folderName = decodeURIComponent(folderUrl.pathname.split("/").filter(Boolean).pop());
                     await new Promise((resolve, reject) => {
+                        const timeout = window.setTimeout(() => {
+                            reject(new Error(`Timed out loading point cloud: ${metadataUrl.href}`));
+                        }, hostLoadTimeoutMs);
                         Potree.loadPointCloud(metadataUrl.href, folderName, e => {
+                            window.clearTimeout(timeout);
                             try {
                                 if (generation !== hostLoadGeneration) {
                                     resolve();
@@ -809,6 +886,8 @@
             if (loadedNames.length === 0) {
                 console.error(`No hosted octrees with metadata.json were found under ${host}.`);
             }
+
+            return loadedNames.length > 0;
         }
     </script>
 </body>
